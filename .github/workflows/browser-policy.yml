@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        browser: [librewolf]
+        browser: [yandex]
     steps:
       - name: Verify browser navigation with Windows registry policies
         shell: pwsh
@@ -103,8 +103,32 @@ jobs:
                   chocolatey("chromium")
                   return [pp / "Chromium/Application/chrome.exe" for pp in (pf, pf86, local)]
               if browser == "yandex":
-                  chocolatey("yandex-browser")
-                  return [pp / "Yandex/YandexBrowser/Application/browser.exe" for pp in (pf, pf86, local)]
+                  setup = temp / "Yandex.exe"
+                  urllib.request.urlretrieve("https://browser.yandex.com/download/?os=win&full=1", setup)
+                  run(["pwsh", "-NoProfile", "-Command",
+                       f"$s=Get-AuthenticodeSignature -LiteralPath '{setup}'; "
+                       "if($s.Status -ne 'Valid' -or $s.SignerCertificate.Subject -notmatch 'Yandex'){exit 1}"])
+                  raw = setup.read_bytes()
+                  magic = bytes.fromhex("377abcaf271c")
+                  offset = raw.find(magic)
+                  outer = temp / "outer.7z"
+                  while offset >= 0:
+                      if offset + 32 <= len(raw):
+                          head = raw[offset + 12:offset + 32]
+                          start, size = struct.unpack_from("<QQ", head)
+                          end = offset + 32 + start + size
+                          if end <= len(raw) and zlib.crc32(head) == struct.unpack_from("<I", raw, offset + 8)[0]:
+                              outer.write_bytes(raw[offset:end])
+                              break
+                      offset = raw.find(magic, offset + 1)
+                  if not outer.exists():
+                      raise RuntimeError("No supported offline archive in the signed Yandex installer")
+                  outer_dir = temp / "outer"
+                  run(["7z", "x", outer, f"-o{outer_dir}", "-y"])
+                  packs = [p for p in outer_dir.rglob("*.7z") if p.stat().st_size > 10_000_000]
+                  for i, pack in enumerate(packs):
+                      run(["7z", "x", pack, f"-o{outer_dir / str(i)}", "-y"])
+                  return sorted(outer_dir.rglob("browser.exe"), key=lambda p: p.with_name("browser.dll").is_file(), reverse=True)
               if browser == "librewolf":
                   chocolatey("librewolf")
                   return [pp / "LibreWolf/librewolf.exe" for pp in (pf, pf86, local)]
@@ -184,9 +208,6 @@ jobs:
               if gecko:
                   (profile / "user.js").write_text(
                       'user_pref("dom.security.https_first", false);\n'
-                      'user_pref("dom.security.https_only_mode", false);\n'
-                      'user_pref("dom.security.https_only_mode_pbm", false);\n'
-                      'user_pref("network.trr.mode", 5);\n'
                       'user_pref("network.proxy.type", 0);\n', encoding="utf-8")
                   args = [exe, "-headless", "-no-remote", "-profile", profile, "-screenshot", temp / f"nav-{seq}.png", url]
               else:
@@ -229,8 +250,6 @@ jobs:
                       status, reason = navigate(exe, f"http://{host}:{port}{req}", count)
                       state = "reached" if req in seen else "no_request"
                       rows[host] = state
-                      if name == "baseline" and state != "reached":
-                          print((temp / f"browser-{count}.log").read_text(errors="replace")[-500:])
                       print(f"RESULT {browser} {name} {host} {state} exit={status} reason={reason or '-'}", flush=True)
                   return rows
           
