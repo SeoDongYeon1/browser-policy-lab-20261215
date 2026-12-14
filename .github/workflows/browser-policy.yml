@@ -1,0 +1,246 @@
+name: Windows browser registry policies
+on: [push]
+permissions:
+  contents: read
+jobs:
+  policy:
+    runs-on: windows-2022
+    timeout-minutes: 16
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [whale, chrome, edge, firefox, brave, vivaldi, opera, waterfox]
+    steps:
+      - name: Verify browser navigation with Windows registry policies
+        shell: pwsh
+        env:
+          TEST_BROWSER: ${{ matrix.browser }}
+        run: |
+          @'
+          import contextlib
+          import http.server
+          import os
+          from pathlib import Path
+          import struct
+          import subprocess
+          import sys
+          import tempfile
+          import threading
+          import urllib.request
+          import winreg
+          import zlib
+          
+          browser = sys.argv[1]
+          pf = Path(os.environ["ProgramFiles"])
+          pf86 = Path(os.environ["ProgramFiles(x86)"])
+          local = Path(os.environ["LOCALAPPDATA"])
+          appdata = Path(os.environ["APPDATA"])
+          temp = Path(tempfile.mkdtemp(dir=os.environ["RUNNER_TEMP"]))
+          
+          def run(args, **kw):
+              return subprocess.run([str(x) for x in args], check=True, timeout=180, **kw)
+          
+          def chocolatey(package):
+              run(["choco", "install", package, "-y", "--no-progress"])
+          
+          def unpack_whale():
+              setup = temp / "WhaleSetupX64.exe"
+              urllib.request.urlretrieve("https://installer-whale.pstatic.net/downloads/sa_installers/WhaleSetupX64.exe", setup)
+              run(["pwsh", "-NoProfile", "-Command",
+                   f"$s=Get-AuthenticodeSignature -LiteralPath '{setup}'; "
+                   "if($s.Status -ne 'Valid' -or $s.SignerCertificate.Subject -notmatch 'NAVER'){exit 1}"])
+              data = setup.read_bytes()
+              signature = bytes.fromhex("377abcaf271c")
+              offset = data.find(signature)
+              archive = temp / "whale-outer.7z"
+              while offset >= 0:
+                  if offset + 32 <= len(data):
+                      header = data[offset + 12:offset + 32]
+                      start, size = struct.unpack("<QQ", header)
+                      end = offset + 32 + start + size
+                      if end <= len(data) and zlib.crc32(header) == struct.unpack_from("<I", data, offset + 8)[0]:
+                          archive.write_bytes(data[offset:end])
+                          break
+                  offset = data.find(signature, offset + 1)
+              if not archive.exists():
+                  raise RuntimeError("No valid 7-Zip payload in NAVER package")
+              run(["7z", "x", str(archive), f"-o{temp}", "-y"])
+              run(["7z", "x", str(temp / "whale.7z"), f"-o{temp / 'whale'}", "-y"])
+              return sorted((temp / "whale").rglob("whale.exe"), key=lambda p: (p.parent.joinpath("whale.dll").is_file(), str(p)), reverse=True)
+          
+          def binaries():
+              if browser == "chrome":
+                  return [pp / "Google/Chrome/Application/chrome.exe" for pp in (pf, pf86, local)]
+              if browser == "edge":
+                  return [pp / "Microsoft/Edge/Application/msedge.exe" for pp in (pf, pf86, local)]
+              if browser == "firefox":
+                  locations = [pp / "Mozilla Firefox/firefox.exe" for pp in (pf, pf86)]
+                  if not any(p.exists() for p in locations):
+                      chocolatey("firefox")
+                  return locations
+              if browser == "brave":
+                  setup = temp / "Brave.exe"
+                  urllib.request.urlretrieve("https://github.com/brave/brave-browser/releases/latest/download/BraveBrowserStandaloneSilentSetup.exe", setup)
+                  run(["pwsh", "-NoProfile", "-Command",
+                       f"$s=Get-AuthenticodeSignature -LiteralPath '{setup}'; "
+                       "if($s.Status -ne 'Valid' -or $s.SignerCertificate.Subject -notmatch 'Brave'){exit 1}"])
+                  run([setup])
+                  return [pp / "BraveSoftware/Brave-Browser/Application/brave.exe" for pp in (pf, pf86, local)]
+              if browser == "whale":
+                  return unpack_whale()
+              if browser == "vivaldi":
+                  chocolatey("vivaldi")
+                  return [pp / "Vivaldi/Application/vivaldi.exe" for pp in (pf, pf86, local)]
+              if browser == "opera":
+                  chocolatey("opera")
+                  roots = [pf / "Opera", pf86 / "Opera", local / "Programs/Opera", local / "Opera"]
+                  return [p for root in roots for p in root.glob("*/opera.exe")] + [
+                      root / "launcher.exe" for root in roots] + [root / "opera.exe" for root in roots]
+              if browser == "waterfox":
+                  chocolatey("waterfox")
+                  return [pp / "Waterfox/waterfox.exe" for pp in (pf, pf86, local)]
+              raise ValueError(browser)
+          
+          policy_roots = {
+              "chrome": [r"Google\Chrome"], "edge": [r"Microsoft\Edge"], "brave": [r"BraveSoftware\Brave"],
+              "whale": [r"Naver\Naver Whale"], "firefox": [r"Mozilla\Firefox\WebsiteFilter"],
+              "waterfox": [r"BrowserWorks\Waterfox\WebsiteFilter", r"Mozilla\Waterfox\WebsiteFilter"],
+              "vivaldi": [r"Vivaldi", r"Chromium"],
+              "opera": [r"Opera Software\Opera", r"Opera", r"Chromium"],
+          }
+          gecko = browser in ("firefox", "waterfox")
+          base = "guard-policy.test"
+          hosts = [base, "cafe." + base, "map." + base, "www.map." + base, "unrelated-policy.test"]
+          seen = set()
+          
+          class Server(http.server.BaseHTTPRequestHandler):
+              def log_message(self, *args):
+                  pass
+          
+              def do_GET(self):
+                  if self.path != "/favicon.ico":
+                      seen.add(self.path)
+                  body = b"<!doctype html><title>Guard policy test page</title><p>Local test response</p>"
+                  self.send_response(200)
+                  self.send_header("Content-Type", "text/html")
+                  self.send_header("Cache-Control", "no-store")
+                  self.send_header("Content-Length", str(len(body)))
+                  self.end_headers()
+                  self.wfile.write(body)
+          
+          @contextlib.contextmanager
+          def policy(root):
+              names = ["Block", "Exceptions"] if gecko else ["URLBlocklist", "URLAllowlist"]
+              hive = winreg.HKEY_LOCAL_MACHINE
+              mode = winreg.KEY_WOW64_64KEY | winreg.KEY_ALL_ACCESS
+              paths = [fr"SOFTWARE\Policies\{root}\{name}" for name in names]
+              for path in paths:
+                  try:
+                      with winreg.OpenKey(hive, path, 0, mode) as key:
+                          if winreg.QueryInfoKey(key)[:2] != (0, 0):
+                              raise RuntimeError(f"Runner already has policy entries: {path}")
+                  except FileNotFoundError:
+                      pass
+              def write(block, allow):
+                  for path, value in zip(paths, (block, allow)):
+                      try:
+                          if value is None:
+                              with winreg.OpenKey(hive, path, 0, mode) as key:
+                                  winreg.DeleteValue(key, "1")
+                          else:
+                              with winreg.CreateKeyEx(hive, path, 0, mode) as key:
+                                  winreg.SetValueEx(key, "1", 0, winreg.REG_SZ, value)
+                      except FileNotFoundError:
+                          if value is not None:
+                              raise
+              try:
+                  yield write
+              finally:
+                  write(None, None)
+          
+          def navigate(exe, url, seq):
+              profile = temp / f"profile-{seq}"
+              profile.mkdir()
+              log = temp / f"browser-{seq}.log"
+              if gecko:
+                  (profile / "user.js").write_text(
+                      'user_pref("dom.security.https_first", false);\n'
+                      'user_pref("network.proxy.type", 0);\n', encoding="utf-8")
+                  args = [exe, "-headless", "-no-remote", "-profile", profile, "-screenshot", temp / f"nav-{seq}.png", url]
+              else:
+                  args = [exe, "--headless=new", "--dump-dom", "--no-first-run", "--no-default-browser-check",
+                          "--disable-background-networking", "--no-proxy-server", "--disable-features=HttpsUpgrades",
+                          f"--user-data-dir={profile}", url]
+              with log.open("wb") as output:
+                  try:
+                      process = subprocess.run([str(x) for x in args], stdout=output, stderr=subprocess.STDOUT, timeout=28)
+                      status = process.returncode
+                  except subprocess.TimeoutExpired:
+                      status = "timeout"
+              text = log.read_text(encoding="utf-8", errors="replace")
+              reason = next((m for m in ("ERR_BLOCKED_BY_ADMINISTRATOR", "blockedByPolicy") if m in text), "")
+              return status, reason
+          
+          def main():
+              if os.environ.get("GITHUB_ACTIONS") != "true":
+                  raise RuntimeError("This test is restricted to disposable GitHub Actions runners.")
+              exe = next((p for p in binaries() if p.is_file()), None)
+              if not exe:
+                  raise RuntimeError(f"{browser} executable was not found")
+              escaped = str(exe).replace("'", "''")
+              run(["pwsh", "-NoProfile", "-Command", f"(Get-Item -LiteralPath '{escaped}').VersionInfo | Select-Object FileVersion,ProductVersion"])
+              print(f"Executable: {exe.name}", flush=True)
+              hosts_path = Path(os.environ["SystemRoot"]) / "System32/drivers/etc/hosts"
+              old_hosts = hosts_path.read_bytes()
+              server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Server)
+              port = server.server_address[1]
+              threading.Thread(target=server.serve_forever, daemon=True).start()
+              count = 0
+          
+              def phase(name, indices):
+                  nonlocal count
+                  rows = {}
+                  for i in indices:
+                      host = hosts[i]
+                      count += 1
+                      req = f"/request-{count}"
+                      status, reason = navigate(exe, f"http://{host}:{port}{req}", count)
+                      state = "reached" if req in seen else "no_request"
+                      rows[host] = state
+                      print(f"RESULT {browser} {name} {host} {state} exit={status} reason={reason or '-'}", flush=True)
+                  return rows
+          
+              literal = f"*://*.{base}/*" if gecko else f"*.{base}"
+              family = f"*://*.{base}/*" if gecko else base
+              apex = f"*://{base}/*" if gecko else "." + base
+              exception = f"*://map.{base}/*" if gecko else ".map." + base
+              try:
+                  if any(h.encode("ascii") in old_hosts for h in hosts):
+                      raise RuntimeError("Synthetic test names already present in hosts file")
+                  hosts_path.write_bytes(old_hosts + b"\r\n127.0.0.1 " + " ".join(hosts).encode("ascii") + b"\r\n")
+                  before = phase("baseline", range(5))
+                  if set(before.values()) != {"reached"}:
+                      raise RuntimeError("The baseline must reach every local test host")
+                  for root in policy_roots[browser]:
+                      print(f"POLICY_ROOT {root}", flush=True)
+                      with policy(root) as write:
+                          write(literal, None)
+                          phase("literal-wildcard", (0, 1))
+                          write(family, exception)
+                          result = phase("family-and-map-exception", range(5))
+                          if result[hosts[0]] != "reached" and result[hosts[1]] != "reached" and result[hosts[4]] == "reached":
+                              print(f"RESPONSIVE_ROOT {root}", flush=True)
+                              write(family, apex)
+                              phase("children-only", (0, 1, 2, 4))
+                              break
+                  restored = phase("after-removal", range(5))
+                  if set(restored.values()) != {"reached"}:
+                      raise RuntimeError("Navigation was not restored after policy removal")
+              finally:
+                  hosts_path.write_bytes(old_hosts)
+                  server.shutdown()
+                  server.server_close()
+          
+          main()
+          '@ | Set-Content -LiteralPath "$env:RUNNER_TEMP/browser_policy.py" -Encoding utf8
+          python -u "$env:RUNNER_TEMP/browser_policy.py" "$env:TEST_BROWSER"
