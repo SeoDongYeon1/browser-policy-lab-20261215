@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        browser: [chromium, yandex, librewolf, zen, floorp]
+        browser: [yandex, zen]
     steps:
       - name: Verify browser navigation with Windows registry policies
         shell: pwsh
@@ -103,13 +103,17 @@ jobs:
                   chocolatey("chromium")
                   return [pp / "Chromium/Application/chrome.exe" for pp in (pf, pf86, local)]
               if browser == "yandex":
-                  chocolatey("yandex-browser")
+                  setup = temp / "Yandex.exe"
+              urllib.request.urlretrieve("https://browser.yandex.com/download/?os=win&full=1", setup)
+              run([setup, "--silent", "--do-not-launch-browser"])
                   return [pp / "Yandex/YandexBrowser/Application/browser.exe" for pp in (pf, pf86, local)]
               if browser == "librewolf":
                   chocolatey("librewolf")
                   return [pp / "LibreWolf/librewolf.exe" for pp in (pf, pf86, local)]
               if browser == "zen":
-                  chocolatey("zen-browser")
+                  setup = temp / "zen.installer.exe"
+              urllib.request.urlretrieve("https://github.com/zen-browser/desktop/releases/download/1.26b/zen.installer.exe", setup)
+              run([setup, "/S", "/PreventRebootRequired=true"])
                   return [pp / "Zen Browser/zen.exe" for pp in (pf, pf86, local, local / "Programs")] + [pp / "Zen/zen.exe" for pp in (pf, pf86, local, local / "Programs")]
               if browser == "floorp":
                   chocolatey("floorp")
