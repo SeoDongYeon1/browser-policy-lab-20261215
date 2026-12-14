@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        browser: [yandex, zen]
+        browser: [yandex, zen, floorp]
     steps:
       - name: Verify browser navigation with Windows registry policies
         shell: pwsh
@@ -104,20 +104,20 @@ jobs:
                   return [pp / "Chromium/Application/chrome.exe" for pp in (pf, pf86, local)]
               if browser == "yandex":
                   setup = temp / "Yandex.exe"
-              urllib.request.urlretrieve("https://browser.yandex.com/download/?os=win&full=1", setup)
-              run([setup, "--silent", "--do-not-launch-browser"])
-                  return [pp / "Yandex/YandexBrowser/Application/browser.exe" for pp in (pf, pf86, local)]
+                  urllib.request.urlretrieve("https://browser.yandex.com/download/?os=win&full=1", setup)
+                  run([setup, "--silent", "--do-not-launch-browser"])
+                  return [pp / "Yandex/YandexBrowser/Application/browser.exe" for pp in (pf, pf86, local)] + list(local.glob("Yandex/**/browser.exe"))
               if browser == "librewolf":
                   chocolatey("librewolf")
                   return [pp / "LibreWolf/librewolf.exe" for pp in (pf, pf86, local)]
               if browser == "zen":
                   setup = temp / "zen.installer.exe"
-              urllib.request.urlretrieve("https://github.com/zen-browser/desktop/releases/download/1.26b/zen.installer.exe", setup)
-              run([setup, "/S", "/PreventRebootRequired=true"])
-                  return [pp / "Zen Browser/zen.exe" for pp in (pf, pf86, local, local / "Programs")] + [pp / "Zen/zen.exe" for pp in (pf, pf86, local, local / "Programs")]
+                  urllib.request.urlretrieve("https://github.com/zen-browser/desktop/releases/download/1.26b/zen.installer.exe", setup)
+                  run([setup, "/S", "/PreventRebootRequired=true"])
+                  return [pp / "Zen Browser/zen.exe" for pp in (pf, pf86, local, local / "Programs")] + [pp / "Zen/zen.exe" for pp in (pf, pf86, local, local / "Programs")] + [p for root in (pf, pf86, local, local / "Programs") for p in root.glob("*[Zz]en*/**/zen.exe")]
               if browser == "floorp":
                   chocolatey("floorp")
-                  return [pp / "Floorp/floorp.exe" for pp in (pf, pf86, local, local / "Programs")]
+                  return [p for pp in (pf, pf86, local, local / "Programs") for pattern in ("*floorp*", "*ablaze*") for p in pp.glob(pattern + "/**/floorp.exe")]
               raise ValueError(browser)
           
           policy_roots = {
