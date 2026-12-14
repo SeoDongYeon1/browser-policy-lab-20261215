@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        browser: [whale]
+        browser: [chromium, yandex, librewolf, zen, floorp]
     steps:
       - name: Verify browser navigation with Windows registry policies
         shell: pwsh
@@ -99,6 +99,21 @@ jobs:
               if browser == "waterfox":
                   chocolatey("waterfox")
                   return [pp / "Waterfox/waterfox.exe" for pp in (pf, pf86, local)]
+              if browser == "chromium":
+                  chocolatey("chromium")
+                  return [pp / "Chromium/Application/chrome.exe" for pp in (pf, pf86, local)]
+              if browser == "yandex":
+                  chocolatey("yandex-browser")
+                  return [pp / "Yandex/YandexBrowser/Application/browser.exe" for pp in (pf, pf86, local)]
+              if browser == "librewolf":
+                  chocolatey("librewolf")
+                  return [pp / "LibreWolf/librewolf.exe" for pp in (pf, pf86, local)]
+              if browser == "zen":
+                  chocolatey("zen-browser")
+                  return [pp / "Zen Browser/zen.exe" for pp in (pf, pf86, local, local / "Programs")] + [pp / "Zen/zen.exe" for pp in (pf, pf86, local, local / "Programs")]
+              if browser == "floorp":
+                  chocolatey("floorp")
+                  return [pp / "Floorp/floorp.exe" for pp in (pf, pf86, local, local / "Programs")]
               raise ValueError(browser)
           
           policy_roots = {
@@ -107,8 +122,12 @@ jobs:
               "waterfox": [r"BrowserWorks\Waterfox\WebsiteFilter", r"Mozilla\Waterfox\WebsiteFilter"],
               "vivaldi": [r"Vivaldi", r"Chromium"],
               "opera": [r"Opera Software\Opera", r"Opera", r"Chromium"],
+              "chromium": [r"Chromium"], "yandex": [r"YandexBrowser"],
+              "librewolf": [r"Mozilla\LibreWolf\WebsiteFilter", r"LibreWolf\LibreWolf\WebsiteFilter"],
+              "zen": [r"Mozilla\Zen\WebsiteFilter", r"Zen\Zen\WebsiteFilter"],
+              "floorp": [r"Mozilla\Floorp\WebsiteFilter", r"Ablaze\Floorp\WebsiteFilter"],
           }
-          gecko = browser in ("firefox", "waterfox")
+          gecko = browser in ("firefox", "waterfox", "librewolf", "zen", "floorp")
           base = "guard-policy.test"
           hosts = [base, "cafe." + base, "map." + base, "www.map." + base, "unrelated-policy.test"]
           seen = set()
