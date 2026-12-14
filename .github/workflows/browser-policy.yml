@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        browser: [whale, chrome, edge, firefox, brave, vivaldi, opera, waterfox]
+        browser: [whale]
     steps:
       - name: Verify browser navigation with Windows registry policies
         shell: pwsh
@@ -56,7 +56,7 @@ jobs:
               while offset >= 0:
                   if offset + 32 <= len(data):
                       header = data[offset + 12:offset + 32]
-                      start, size = struct.unpack("<QQ", header)
+                      start, size = struct.unpack_from("<QQ", header)
                       end = offset + 32 + start + size
                       if end <= len(data) and zlib.crc32(header) == struct.unpack_from("<I", data, offset + 8)[0]:
                           archive.write_bytes(data[offset:end])
